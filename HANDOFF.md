@@ -1,31 +1,20 @@
-# LoreVault — 交接文档（HANDOFF）
+# LoreVault 开发交接台账
 
-> 本文件用于在不同开发者 / Agent 之间交接项目上下文。
+## 当前阶段
+- 已完成：项目骨架初始化与 `docs/rules/` 五份工程规范落盘。
+- 已完成：切片 1 — 配置校验、URL 规范化与 SQLite 队列层。
+- 待完成：启动切片 2 开发（抓取器、Robots 门卫、熔断器与发现层）。
 
-## 当前状态
+## 最近一次检查
+- Git Commit：`feat(slice1): add config schema, URL normalizer, SQLite frontier and CLI skeleton`
+- Pytest 状态：40 passed in 1.04s（全部通过）
 
-- [x] 项目骨架初始化
-- [x] `docs/` 规格与规则占位文件创建（内容待补充）
-- [x] 目录结构：`sites/` `src/lorevault/` `tests/fixtures/` `data/` `output/`
-- [x] `AGENT.md` / `.gitignore` / `.env.example` 创建
-- [x] `git init` + 初始提交
-- [ ] 业务代码（暂未开始）
-- [ ] 依赖安装（暂未开始）
-- [ ] 规格与规则文档内容填充
-
-## 待办 / 下一步
-
-1. 补充 `docs/spec.md` 与 `docs/rules/` 下各规则文档的具体内容。
-2. 确定技术栈与依赖清单，再安装依赖。
-3. 在 `src/lorevault/` 中实现核心模块。
-4. 编写测试并放入 `tests/fixtures/`。
-
-## 关键约定
-
-- 规则单一事实来源：`docs/rules/`
-- 提交信息遵循 Conventional Commits
-- `data/` 与 `output/` 不进 Git
-
-## 联系人 / 上下文
-
-- （待补充）
+## 切片 1 交付摘要
+1. `pyproject.toml`：项目元数据、依赖（pydantic/pyyaml/python-dotenv/pytest）、`lv` 入口注册。
+2. `config/models.py`：Pydantic v2 模型（RateLimitConfig / CircuitBreakerConfig / FetcherConfig / DiscoveryConfig / ExtractorConfig / SiteConfig），双 profile 预设合并，`max_pages_per_run` 护栏（1~500），`cookie_env` 安全校验，`model_fields_set` 区分用户显式设置与默认值。
+3. `config/loader.py`：YAML 加载（`load_site_config` / `load_all_sites`），dotenv 自动加载。
+4. `frontier/url_utils.py`：URL 规范化（小写域名、剥离 `#fragment`、清理 `utm_*` 等追踪参数、排序 query）、域名白名单、include/exclude 正则过滤、批量去重。
+5. `frontier/db.py`：SQLite WAL 模式建表（crawl_queue / documents / site_runs）、批量入队去重、弹出 pending、状态流转、断点统计、文档 upsert、运行审计。
+6. `cli.py`：`lv validate`（打印合并后生效参数）、`lv status`（队列统计 + 文档数 + 最近运行）、`lv run` / `lv sample` 占位。
+7. `tests/test_config.py`：双 profile 合并、非法配置拦截、加载器测试（18 tests）。
+8. `tests/test_frontier.py`：URL 去重/锚点剥离/追踪参数清理、域名过滤、include/exclude 正则、SQLite 断点状态流转（22 tests）。
