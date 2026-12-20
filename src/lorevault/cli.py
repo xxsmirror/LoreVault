@@ -124,11 +124,110 @@ def main() -> None:
     elif args.command == "status":
         cmd_status(args)
     elif args.command == "run":
-        print(f"[TODO] lv run '{args.site_id}' — implemented in a later slice.")
+        cmd_run(args)
     elif args.command == "sample":
-        print(f"[TODO] lv sample — implemented in a later slice.")
+        cmd_sample(args)
     else:
         parser.print_help()
+
+
+def cmd_run(args: argparse.Namespace) -> None:
+    """Run discovery for a site. --dry-run prints discovered URLs without fetching."""
+    sites_dir = Path(__file__).resolve().parent.parent.parent / "sites"
+    yaml_path = sites_dir / f"{args.site_id}.yaml"
+    try:
+        cfg = load_site_config(yaml_path)
+    except FileNotFoundError:
+        print(f"[ERROR] Site config not found: {yaml_path}")
+        sys.exit(1)
+    except Exception as e:
+        print(f"[ERROR] Invalid config for '{args.site_id}': {e}")
+        sys.exit(1)
+
+    max_pages = args.max_pages or cfg.max_pages_per_run
+    if max_pages is not None and not (1 <= max_pages <= 500):
+        print(f"[ERROR] --max-pages must be between 1 and 500, got {max_pages}")
+        sys.exit(1)
+
+    # Build discovery
+    fetcher = _build_fetcher(cfg)
+    discovery = _build_discovery(cfg, fetcher)
+    urls = discovery.discover()
+
+    if args.dry_run:
+        print(f"[DRY-RUN] Site: {args.site_id}")
+        print(f"[DRY-RUN] Discovered {len(urls)} URLs (max_pages={max_pages})")
+        for url in urls[:20]:
+            print(f"  {url}")
+        if len(urls) > 20:
+            print(f"  ... and {len(urls) - 20} more")
+        return
+
+    # Non-dry-run: enqueue into SQLite (full crawl loop in slice 3)
+    db_path = Path(__file__).resolve().parent.parent.parent / "data" / "lorevault.db"
+    db = FrontierDB(db_path)
+    try:
+        inserted = db.enqueue_urls(args.site_id, urls[:max_pages])
+        print(f"[RUN] Enqueued {inserted} new URLs for '{args.site_id}' (discovered={len(urls)})")
+        print("[INFO] Full crawl loop will be implemented in slice 3.")
+    finally:
+        db.close()
+
+
+def _build_fetcher(cfg):
+    """Build a HttpxFetcher from site config."""
+    from lorevault.fetcher.httpx_fetcher import HttpxFetcher
+
+    merged = cfg.merged_view()
+    return HttpxFetcher(
+        timeout_sec=merged["fetcher"]["timeout_sec"],
+        max_bytes=merged["fetcher"]["max_bytes"],
+        user_agent=merged["fetcher"]["user_agent"],
+        use_proxy=merged["use_proxy"],
+        headers=merged["fetcher"]["headers"],
+    )
+
+
+def _build_discovery(cfg, fetcher):
+    """Build the appropriate discovery strategy from config."""
+    from lorevault.discovery.list_page import ListPageDiscovery
+    from lorevault.discovery.sitemap import SitemapDiscovery
+    from lorevault.discovery.url_list import UrlListDiscovery
+
+    d = cfg.discovery
+    if d.mode == "sitemap":
+        return SitemapDiscovery(entry_urls=d.entry_urls, fetcher=fetcher)
+    elif d.mode == "list_page":
+        return ListPageDiscovery(
+            entry_urls=d.entry_urls,
+            link_selector=d.link_selector or "",
+            next_page_selector=d.next_page_selector,
+            max_discovery_pages=d.max_discovery_pages,
+            fetcher=fetcher,
+        )
+    elif d.mode == "url_list":
+        return UrlListDiscovery(entry_urls=d.entry_urls)
+    else:
+        raise ValueError(f"Unknown discovery mode: {d.mode}")
+
+
+def cmd_sample(args: argparse.Namespace) -> None:
+    """Fetch a single URL and save raw HTML to the output path (for offline testing)."""
+    from lorevault.fetcher.httpx_fetcher import HttpxFetcher
+
+    use_proxy = args.proxy
+    fetcher = HttpxFetcher(use_proxy=use_proxy)
+    result = fetcher.fetch(args.url)
+
+    if not result.ok:
+        print(f"[ERROR] Fetch failed: {result.error or result.status_code}")
+        sys.exit(1)
+
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(result.html)
+    print(f"[OK] Saved {len(result.html)} bytes to {out_path}")
+    print(f"     Status: {result.status_code}, Content-Type: {result.headers.get('content-type', 'unknown')}")
 
 
 if __name__ == "__main__":
