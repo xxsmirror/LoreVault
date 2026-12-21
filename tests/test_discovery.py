@@ -66,6 +66,27 @@ class TestSitemapDiscovery:
         urls = disc.discover()
         assert len(urls) == 3
 
+    def test_sitemap_fetch_passes_xml_content_types(self):
+        # Sitemap discovery must opt the fetcher in to XML media types,
+        # otherwise the body-fetch HTML guard rejects text/xml sitemaps.
+        from lorevault.fetcher.base import FetchResult
+
+        seen_kwargs: list[dict] = []
+
+        class _RecordingFetcher:
+            def fetch(self, url, **kwargs):
+                seen_kwargs.append(kwargs)
+                return FetchResult(url=url, status_code=200, html=SITEMAP_XML,
+                                   headers={"content-type": "text/xml"})
+
+        disc = SitemapDiscovery(entry_urls=["https://example.com/sitemap.xml"], fetcher=_RecordingFetcher())
+        disc.discover()
+        assert seen_kwargs, "fetcher.fetch was never called"
+        allowed = seen_kwargs[0].get("allowed_content_types")
+        assert allowed is not None
+        assert "text/xml" in allowed
+        assert "application/xml" in allowed
+
 
 LIST_PAGE_HTML = b"""<html><body>
 <article><h2><a href="/2025/03/article-one">Article One</a></h2></article>

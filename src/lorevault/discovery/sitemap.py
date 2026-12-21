@@ -12,6 +12,16 @@ logger = logging.getLogger(__name__)
 
 _NS = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 
+# Media types a sitemap / robots document may legally use. We opt the fetcher
+# in to these via allowed_content_types so the body-fetch HTML guard is not
+# applied to discovery documents.
+_XML_CONTENT_TYPES: tuple[str, ...] = (
+    "text/xml",
+    "application/xml",
+    "application/rss+xml",
+    "text/plain",
+)
+
 
 class SitemapDiscovery:
     """Discover URLs from sitemap.xml (supports nested Sitemap Index)."""
@@ -23,7 +33,7 @@ class SitemapDiscovery:
     def _fetch_xml(self, url: str) -> str:
         """Fetch a sitemap URL and return raw XML text."""
         if self._fetcher is not None:
-            result = self._fetcher.fetch(url)
+            result = self._fetcher.fetch(url, allowed_content_types=_XML_CONTENT_TYPES)
             if not result.ok or not result.html:
                 logger.warning("Failed to fetch sitemap %s: %s", url, result.error)
                 return ""

@@ -60,10 +60,18 @@ class HttpxFetcher(BaseFetcher):
             client_kwargs["proxy"] = self._proxy_url
         return httpx.Client(**client_kwargs)
 
-    def fetch(self, url: str, **kwargs: Any) -> FetchResult:
+    def fetch(
+        self,
+        url: str,
+        allowed_content_types: tuple[str, ...] | None = None,
+        **kwargs: Any,
+    ) -> FetchResult:
         """Fetch a single URL. Returns FetchResult with status, content, and headers.
 
         Optional kwargs:
+            allowed_content_types: opt in to non-HTML media types (e.g. XML for
+                sitemap discovery). When None, only text/html and
+                application/xhtml+xml are accepted (body-fetch safety guard).
             if_none_match:    ETag value to send as If-None-Match (incremental refresh).
             if_modified_since: Last-Modified value to send as If-Modified-Since.
         """
@@ -74,6 +82,8 @@ class HttpxFetcher(BaseFetcher):
         if_modified_since = kwargs.get("if_modified_since")
         if if_modified_since:
             extra_headers["If-Modified-Since"] = if_modified_since
+
+        accepted = tuple(allowed_content_types) if allowed_content_types is not None else _HTML_CONTENT_TYPES
 
         try:
             with self._build_client() as client:
@@ -89,8 +99,8 @@ class HttpxFetcher(BaseFetcher):
                         error=f"Response exceeds max_bytes ({len(content)} > {self.max_bytes})",
                     )
                 ct = resp.headers.get("content-type", "")
-                # Only accept HTML / XHTML
-                if not any(t in ct for t in _HTML_CONTENT_TYPES):
+                # Only accept allowed media types (HTML by default, XML when opted in)
+                if not any(t in ct for t in accepted):
                     return FetchResult(
                         url=url,
                         status_code=resp.status_code,

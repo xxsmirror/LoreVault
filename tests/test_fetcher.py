@@ -132,6 +132,24 @@ class TestHttpxFetcher:
         with patch("lorevault.fetcher.httpx_fetcher.httpx.Client", return_value=_FakeClient(transport)):
             result = fetcher.fetch("https://example.com/page")
         assert result.ok
+    def test_rejects_text_xml_by_default(self):
+        # Body-fetch guard must still reject XML sitemap responses
+        transport = _make_mock_transport([(200, b"<urlset/>", {"content-type": "text/xml; charset=UTF-8"})])
+        fetcher = HttpxFetcher()
+        with patch("lorevault.fetcher.httpx_fetcher.httpx.Client", return_value=_FakeClient(transport)):
+            result = fetcher.fetch("https://example.com/sitemap.xml")
+        assert not result.ok
+        assert "Rejected content-type" in (result.error or "")
+    def test_accepts_text_xml_when_opted_in(self):
+        transport = _make_mock_transport([(200, b"<urlset/>", {"content-type": "text/xml; charset=UTF-8"})])
+        fetcher = HttpxFetcher()
+        with patch("lorevault.fetcher.httpx_fetcher.httpx.Client", return_value=_FakeClient(transport)):
+            result = fetcher.fetch(
+                "https://example.com/sitemap.xml",
+                allowed_content_types=("text/xml", "application/xml"),
+            )
+        assert result.ok
+        assert b"<urlset/>" in result.html
     def test_max_bytes_truncation(self):
         big_body = b"x" * 20_000_000
         transport = _make_mock_transport([(200, big_body, {"content-type": "text/html"})])

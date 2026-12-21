@@ -32,6 +32,16 @@ class BaseFetcher(ABC):
     """Abstract base for pluggable fetcher implementations."""
 
     @abstractmethod
-    def fetch(self, url: str, **kwargs: Any) -> FetchResult:
-        """Fetch a single URL and return a FetchResult."""
+    def fetch(
+        self,
+        url: str,
+        allowed_content_types: tuple[str, ...] | None = None,
+        **kwargs: Any,
+    ) -> FetchResult:
+        """Fetch a single URL and return a FetchResult.
+
+        ``allowed_content_types`` lets callers (e.g. sitemap discovery) opt
+        in to non-HTML media types; when None only text/html and
+        application/xhtml+xml are accepted (the body-fetch safety guard).
+        """
         ...
