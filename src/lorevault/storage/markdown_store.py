@@ -17,6 +17,9 @@ logger = logging.getLogger(__name__)
 _ILLEGAL_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _MAX_SEGMENT_LEN = 80
 _HASH_SUFFIX_LEN = 8
+# Headroom under the Windows 260-char MAX_PATH for long output roots:
+# relative paths longer than this trigger leading-segment trimming.
+_MAX_RELATIVE_LEN = 150
 
 
 def _utcnow_iso() -> str:
@@ -42,6 +45,11 @@ def build_file_path(site_id: str, url: str, url_hash: str) -> Path:
     segments = [s for s in parsed.path.split("/") if s] or ["index"]
     safe = [_sanitize_segment(s) for s in segments]
     safe[-1] = f"{safe[-1]}_{url_hash[:_HASH_SUFFIX_LEN]}"
+    # Over-long / very deep URLs: drop leading directory segments until the
+    # relative path fits the Windows MAX_PATH headroom budget. The article
+    # segment itself is always kept (only ancestor dirs are trimmed).
+    while len("/".join(safe)) > _MAX_RELATIVE_LEN and len(safe) > 1:
+        safe.pop(0)
     return Path(site_id) / Path(*safe).with_suffix(".md")
 
 

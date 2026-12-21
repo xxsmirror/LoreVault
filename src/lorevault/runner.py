@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import signal
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,46 @@ from lorevault.frontier.url_utils import filter_urls, url_hash
 from lorevault.storage.markdown_store import MarkdownStore
 
 logger = logging.getLogger(__name__)
+
+# ── HTML decoding helpers (non-UTF-8 tolerance) ───────────────────────────────
+
+_CHARSET_HEADER_RE = re.compile(r"charset\s*=\s*([\w.\-]+)", re.IGNORECASE)
+_META_CHARSET_RE = re.compile(
+    rb"""<meta[^>]*charset\s*=\s*["']?\s*([\w.\-]+)""", re.IGNORECASE
+)
+
+# Extracted bodies smaller than this are treated as empty/noise pages and
+# skipped instead of writing a shell Markdown file.
+_MIN_BODY_CHARS = 150
+_MIN_BODY_WORDS = 15
+
+
+def _declared_charset(content_type: str, raw: bytes) -> str:
+    """Best-effort charset detection: Content-Type header, then <meta> tag."""
+    match = _CHARSET_HEADER_RE.search(content_type or "")
+    if match:
+        return match.group(1)
+    match = _META_CHARSET_RE.search(raw[:4096])
+    if match:
+        try:
+            return match.group(1).decode("ascii", "ignore")
+        except Exception:  # pragma: no cover - defensive
+            pass
+    return "utf-8"
+
+
+def _decode_html(result) -> str:
+    """Decode fetched bytes with the declared charset (GBK/ISO-8859-1/...).
+
+    Falls back to UTF-8 when the declared charset is unknown or the bytes
+    fail to decode, so a mislabeled page never crashes the crawl loop.
+    """
+    raw = result.html or b""
+    charset = _declared_charset(result.headers.get("content-type", ""), raw)
+    try:
+        return raw.decode(charset, errors="replace")
+    except (LookupError, UnicodeDecodeError):
+        return raw.decode("utf-8", errors="replace")
 
 
 @dataclass
@@ -213,10 +254,13 @@ class CrawlRunner:
                 )
                 continue
 
-            doc = self._extract(result.html.decode("utf-8", errors="replace"), url)
+            doc = self._extract(_decode_html(result), url)
             if doc is None:
-                self.db.update_status(uh, "failed", result.status_code, "empty extraction")
-                summary.pages_failed += 1
+                self.db.update_status(
+                    uh, "skipped", result.status_code, "empty/noise content"
+                )
+                summary.pages_skipped += 1
+                logger.info("Skipped empty/noise page: %s", url)
                 continue
 
             doc = self._localize_images(doc, url, uh)
@@ -280,9 +324,10 @@ class CrawlRunner:
                 logger.warning("Refresh fetch failed %s: %s", url, result.error or result.status_code)
                 continue
 
-            doc = self._extract(result.html.decode("utf-8", errors="replace"), url)
+            doc = self._extract(_decode_html(result), url)
             if doc is None:
-                summary.pages_failed += 1
+                summary.pages_skipped += 1
+                logger.info("Skipped empty/noise page during refresh: %s", url)
                 continue
 
             doc = self._localize_images(doc, url, uh)
@@ -293,7 +338,19 @@ class CrawlRunner:
 
     def _extract(self, html: str, url: str) -> ExtractedDocument | None:
         assert self.extractor is not None
-        return self.extractor.extract(html, url)
+        doc = self.extractor.extract(html, url)
+        if doc is not None and self._is_noise(doc):
+            logger.info("Noise/empty content, skipping %s", url)
+            return None
+        return doc
+
+    @staticmethod
+    def _is_noise(doc: ExtractedDocument) -> bool:
+        """True when the extracted body is too short to be a real article."""
+        body = (doc.markdown or "").strip()
+        if len(body) < _MIN_BODY_CHARS:
+            return True
+        return len(body.split()) < _MIN_BODY_WORDS
 
     def _localize_images(self, doc: ExtractedDocument, url: str, uh: str) -> ExtractedDocument:
         """Download body images into a sibling assets/ dir when configured."""
