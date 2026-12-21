@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+import urllib.request
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
@@ -28,7 +29,16 @@ class RobotsGatekeeper:
         self.user_agent = user_agent
 
     def _get_parser(self, url: str) -> tuple[RobotFileParser, float | None]:
-        """Fetch and cache robots.txt for the URL's domain. Returns (parser, crawl_delay)."""
+        """Fetch and cache robots.txt for the URL's domain. Returns (parser, crawl_delay).
+
+        We fetch robots.txt ourselves with our configured user-agent instead of
+        calling ``RobotFileParser.read()``: the stdlib reader uses urllib's
+        default ``Python-urllib`` UA, which some sites (e.g. ourworldindata.org)
+        answer with HTTP 403. RobotFileParser then interprets 403 as
+        ``disallow_all`` and blocks every URL. Fetching with our real UA and
+        calling ``parse()`` avoids that trap and keeps the body-fetch UA
+        consistent with the robots-fetch UA.
+        """
         parsed = urlparse(url)
         domain = parsed.netloc.lower()
         robots_url = f"{parsed.scheme}://{domain}/robots.txt"
@@ -40,7 +50,12 @@ class RobotsGatekeeper:
         parser = RobotFileParser()
         parser.set_url(robots_url)
         try:
-            parser.read()
+            req = urllib.request.Request(
+                robots_url, headers={"User-Agent": self.user_agent}
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                raw = resp.read()
+            parser.parse(raw.decode("utf-8", errors="replace").splitlines())
         except Exception:
             # If robots.txt is unreadable, treat as allow-all
             parser = RobotFileParser()

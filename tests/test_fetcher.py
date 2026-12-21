@@ -71,6 +71,43 @@ class TestRobotsPolicy:
     def test_invalid_policy_raises(self):
         with pytest.raises(ValueError, match="policy"):
             RobotsGatekeeper(policy="bogus")
+    def test_get_parser_fetches_with_configured_user_agent(self):
+        # Regression: sites like ourworldindata.org return 403 to urllib's
+        # default "Python-urllib" UA, which RobotFileParser.read() turns into
+        # disallow_all=True (blocks every URL). _get_parser must fetch with
+        # our configured UA and parse() the body instead.
+        import urllib.request
+
+        gate = RobotsGatekeeper(policy="strict", user_agent="LoreVault/0.1 test")
+        captured = {}
+
+        class _Resp:
+            def __init__(self, body):
+                self._body = body
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self):
+                return self._body
+
+        def fake_urlopen(req, timeout=None):
+            # urllib.request.Request capitalizes header keys ("User-Agent" -> "User-agent")
+            captured["ua"] = req.headers.get("User-agent") or req.headers.get("User-Agent")
+            return _Resp(b"Sitemap: https://example.com/sitemap.xml\n")
+
+        with patch("lorevault.fetcher.robots.urllib.request.urlopen", side_effect=fake_urlopen):
+            parser, _ = gate._get_parser("https://example.com/page")
+        assert captured["ua"] == "LoreVault/0.1 test"
+        # A robots.txt with only a Sitemap directive must allow all URLs.
+        assert parser.can_fetch("LoreVault/0.1 test", "https://example.com/page") is True
+        assert parser.disallow_all is False
+    def test_get_parser_403_treated_as_allow_all(self):
+        # If robots.txt is unreachable (e.g. network error), degrade to allow-all.
+        gate = RobotsGatekeeper(policy="strict", user_agent="LoreVault/0.1 test")
+        with patch("lorevault.fetcher.robots.urllib.request.urlopen", side_effect=OSError("boom")):
+            parser, _ = gate._get_parser("https://example.com/page")
+        assert parser.can_fetch("LoreVault/0.1 test", "https://example.com/anything") is True
     def test_crawl_delay_returned(self):
         gate = RobotsGatekeeper(policy="strict", user_agent="*")
         parser = RobotFileParser()
