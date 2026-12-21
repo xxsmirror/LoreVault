@@ -1,0 +1,38 @@
+site_id: gwern
+name: "Gwern.net"
+profile: public_knowledge
+base_url: "https://www.gwern.net"
+allowed_domains:
+  - "www.gwern.net"
+  - "gwern.net"
+use_proxy: true
+robots_policy: strict
+max_pages_per_run: 10
+
+discovery:
+  mode: url_list
+  entry_urls:
+    # Representative long-form Gwern essays (verified seeds)
+    - "https://www.gwern.net/soylent"
+    - "https://www.gwern.net/nootropics"
+    - "https://www.gwern.net/book"
+  exclude_patterns:
+    # /doc/ hosts large PDFs & data files - never crawl them
+    - "/doc/"
+    - "\\.(pdf|zip|png|jpg|jpeg|gif|mp4)$"
+
+extractor:
+  mode: selector
+  content_selector: "#markdownBody"
+  remove_selectors:
+    - "nav"
+    - "footer"
+    - ".sidebar"
+  download_images: false
+  preserve_embed_links: true
+
+fetcher:
+  engine: httpx
+  headers:
+    # Gwern does content negotiation; force HTML for clean extraction
+    Accept: "text/html"

@@ -115,30 +115,42 @@ class MarkdownStore:
         url_hash: str,
         doc: ExtractedDocument,
         fetched_at: str | None = None,
+        existing_hash: str | None = None,
+        etag: str | None = None,
+        last_modified: str | None = None,
     ) -> dict:
-        """Atomically write one Markdown file. Returns the documents row fields."""
+        """Atomically write one Markdown file. Returns the documents row fields.
+
+        When *existing_hash* is provided and equals the freshly computed hash,
+        the file is NOT rewritten (incremental refresh optimization); the row is
+        still returned so the caller can upsert metadata.
+        """
         fetched_at = fetched_at or _utcnow_iso()
         body = canonical_body(doc)
         chash = content_hash_of(body)
         file_path = self.file_path(site_id, url, url_hash)
-        file_path.parent.mkdir(parents=True, exist_ok=True)
 
-        content = render_markdown(
-            site_id=site_id,
-            url=url,
-            url_hash=url_hash,
-            doc=doc,
-            body=body,
-            fetched_at=fetched_at,
-            content_hash=chash,
-        )
+        if existing_hash is not None and existing_hash == chash:
+            logger.info("Unchanged content, skipped rewrite: %s", url)
+        else:
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            content = render_markdown(
+                site_id=site_id,
+                url=url,
+                url_hash=url_hash,
+                doc=doc,
+                body=body,
+                fetched_at=fetched_at,
+                content_hash=chash,
+            )
 
-        tmp_path = file_path.with_name(file_path.name + ".tmp")
-        with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, file_path)
+            tmp_path = file_path.with_name(file_path.name + ".tmp")
+            with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(content)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, file_path)
+            logger.info("Saved %s (%d words)", file_path, len(doc.markdown.split()))
 
         row = {
             "url_hash": url_hash,
@@ -148,9 +160,10 @@ class MarkdownStore:
             "author": doc.author,
             "published_at": doc.published_at,
             "content_hash": chash,
+            "etag": etag,
+            "last_modified": last_modified,
             "file_path": str(file_path.relative_to(self.output_dir)),
             "word_count": len(doc.markdown.split()),
             "fetched_at": fetched_at,
         }
-        logger.info("Saved %s (%d words)", file_path, row["word_count"])
         return row

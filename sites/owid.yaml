@@ -1,0 +1,31 @@
+site_id: owid
+name: "Our World in Data"
+profile: public_knowledge
+base_url: "https://ourworldindata.org"
+allowed_domains:
+  - "ourworldindata.org"
+use_proxy: true
+robots_policy: strict
+max_pages_per_run: 10
+
+discovery:
+  mode: sitemap
+  entry_urls:
+    - "https://ourworldindata.org/sitemap.xml"
+  exclude_patterns:
+    # Interactive chart/grapher pages are not articles; article-embedded
+    # chart placeholders are still preserved as clickable links below.
+    - "/grapher/"
+    - "/search"
+    - "/explorers"
+    - "/donate"
+    - "/subscribe"
+    - "/uploads/"
+    - "\\.(pdf|zip|png|jpg|jpeg|gif|mp4|csv|json)$"
+
+extractor:
+  mode: auto
+  content_selector: null
+  remove_selectors: []
+  download_images: false
+  preserve_embed_links: true

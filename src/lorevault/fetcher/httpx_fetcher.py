@@ -61,7 +61,20 @@ class HttpxFetcher(BaseFetcher):
         return httpx.Client(**client_kwargs)
 
     def fetch(self, url: str, **kwargs: Any) -> FetchResult:
-        """Fetch a single URL. Returns FetchResult with status, content, and headers."""
+        """Fetch a single URL. Returns FetchResult with status, content, and headers.
+
+        Optional kwargs:
+            if_none_match:    ETag value to send as If-None-Match (incremental refresh).
+            if_modified_since: Last-Modified value to send as If-Modified-Since.
+        """
+        extra_headers: dict[str, str] = {}
+        if_none_match = kwargs.get("if_none_match")
+        if if_none_match:
+            extra_headers["If-None-Match"] = if_none_match
+        if_modified_since = kwargs.get("if_modified_since")
+        if if_modified_since:
+            extra_headers["If-Modified-Since"] = if_modified_since
+
         try:
             with self._build_client() as client:
                 resp = client.get(url)
@@ -99,3 +112,24 @@ class HttpxFetcher(BaseFetcher):
             return FetchResult(url=url, status_code=0, error=f"connect_error: {exc}")
         except Exception as exc:
             return FetchResult(url=url, status_code=0, error=str(exc))
+
+    def fetch_binary(self, url: str) -> bytes | None:
+        """Download raw bytes (images, etc.) without HTML content-type validation.
+
+        Reuses the fetcher's proxy / timeout / max_bytes guardrails. Returns
+        None on any failure or oversize response so callers can degrade safely.
+        """
+        try:
+            with self._build_client() as client:
+                resp = client.get(url)
+                content = resp.content
+                if len(content) > self.max_bytes:
+                    logger.warning(
+                        "Binary %s exceeds max_bytes (%d > %d)",
+                        url, len(content), self.max_bytes,
+                    )
+                    return None
+                return content
+        except Exception as exc:
+            logger.warning("Binary fetch failed %s: %s", url, exc)
+            return None

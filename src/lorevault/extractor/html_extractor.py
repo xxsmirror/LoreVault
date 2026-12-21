@@ -98,6 +98,7 @@ class HtmlExtractor:
             url=url,
             output_format="markdown",
             include_links=True,
+            include_images=True,
             include_comments=False,
             include_tables=True,
         )

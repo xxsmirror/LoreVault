@@ -176,7 +176,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     db = FrontierDB(db_path)
     try:
         runner = _build_runner(cfg, db, fetcher)
-        summary = runner.run(max_pages=max_pages)
+        summary = runner.run(max_pages=max_pages, refresh=args.refresh)
         print(f"[RUN] Site '{args.site_id}' run #{summary.run_id} finished: "
               f"stop_reason={summary.stop_reason} "
               f"fetched={summary.pages_fetched} saved={summary.pages_saved} "
@@ -228,16 +228,30 @@ def _build_runner(cfg, db: FrontierDB, fetcher) -> "CrawlRunner":
 
 
 def _build_fetcher(cfg):
-    """Build a HttpxFetcher from site config."""
+    """Build a fetcher from site config (httpx by default, playwright if selected)."""
+    merged = cfg.merged_view()
+    fetcher_cfg = merged["fetcher"]
+
+    if fetcher_cfg["engine"] == "playwright":
+        from lorevault.fetcher.playwright_fetcher import PlaywrightFetcher
+
+        return PlaywrightFetcher(
+            timeout_sec=fetcher_cfg["timeout_sec"],
+            max_bytes=fetcher_cfg["max_bytes"],
+            user_agent=fetcher_cfg["user_agent"],
+            use_proxy=merged["use_proxy"],
+            headers=fetcher_cfg["headers"],
+            cookie_env=fetcher_cfg["cookie_env"],
+        )
+
     from lorevault.fetcher.httpx_fetcher import HttpxFetcher
 
-    merged = cfg.merged_view()
     return HttpxFetcher(
-        timeout_sec=merged["fetcher"]["timeout_sec"],
-        max_bytes=merged["fetcher"]["max_bytes"],
-        user_agent=merged["fetcher"]["user_agent"],
+        timeout_sec=fetcher_cfg["timeout_sec"],
+        max_bytes=fetcher_cfg["max_bytes"],
+        user_agent=fetcher_cfg["user_agent"],
         use_proxy=merged["use_proxy"],
-        headers=merged["fetcher"]["headers"],
+        headers=fetcher_cfg["headers"],
     )
 
 

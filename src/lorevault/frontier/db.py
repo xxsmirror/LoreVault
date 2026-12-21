@@ -227,6 +227,21 @@ class FrontierDB:
         ).fetchone()
         return dict(row) if row else None
 
+    def get_done_documents(self, site_id: str) -> list[dict[str, Any]]:
+        """Return all documents for a site (used by --refresh re-checks).
+
+        Includes url / url_hash / etag / last_modified / content_hash / file_path
+        so the runner can send conditional request headers and compare hashes.
+        """
+        rows = self.conn.execute(
+            """SELECT url_hash, site_id, url, title, author, published_at,
+                      content_hash, etag, last_modified, file_path, word_count,
+                      fetched_at, updated_at
+               FROM documents WHERE site_id = ? ORDER BY fetched_at ASC""",
+            (site_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
 
     def __exit__(self, *args: Any) -> None:
         self.close()

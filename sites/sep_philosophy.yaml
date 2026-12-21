@@ -1,0 +1,28 @@
+site_id: sep_philosophy
+name: "Stanford Encyclopedia of Philosophy"
+profile: public_knowledge
+base_url: "https://plato.stanford.edu"
+allowed_domains:
+  - "plato.stanford.edu"
+use_proxy: true
+robots_policy: strict
+max_pages_per_run: 10
+
+discovery:
+  mode: url_list
+  entry_urls:
+    # Classic decision-theory / game-theory / causal-inference seeds
+    - "https://plato.stanford.edu/entries/game-theory/"
+    - "https://plato.stanford.edu/entries/causal-models/"
+    - "https://plato.stanford.edu/entries/decision-theory/"
+  exclude_patterns:
+    # SEP archives are frozen snapshots; never crawl them
+    - "/archives/"
+    - "\\.(pdf|zip|png|jpg|jpeg|gif|mp4)$"
+
+extractor:
+  mode: auto
+  content_selector: null
+  remove_selectors: []
+  download_images: false
+  preserve_embed_links: true

@@ -83,8 +83,13 @@ class CrawlRunner:
 
     # ── public API ────────────────────────────────────────────────────────
 
-    def run(self, max_pages: int | None = None) -> RunSummary:
-        """Run one crawl session. Returns the audit summary."""
+    def run(self, max_pages: int | None = None, refresh: bool = False) -> RunSummary:
+        """Run one crawl session. Returns the audit summary.
+
+        When *refresh* is True, already-done documents are re-checked with
+        conditional headers (If-None-Match / If-Modified-Since) instead of
+        re-queuing pending pages.
+        """
         max_pages = self._validate_max_pages(
             max_pages if max_pages is not None else self.cfg.max_pages_per_run
         )
@@ -92,22 +97,24 @@ class CrawlRunner:
         summary = RunSummary(run_id=self.db.start_run(self.cfg.site_id))
         self._install_signal_handler()
 
-        discovery = build_discovery(self.cfg, self.fetcher)
-        discovered = discovery.discover()
-        filtered = filter_urls(
-            discovered,
-            self.cfg.allowed_domains,
-            self.cfg.discovery.include_patterns,
-            self.cfg.discovery.exclude_patterns,
-        )
-        self.db.enqueue_urls(self.cfg.site_id, filtered)
-        logger.info(
-            "Site %s: discovered=%d queued=%d max_pages=%d",
-            self.cfg.site_id, len(discovered), len(filtered), max_pages,
-        )
-
         try:
-            self._crawl_loop(max_pages, summary)
+            if refresh:
+                self._refresh_loop(max_pages, summary)
+            else:
+                discovery = build_discovery(self.cfg, self.fetcher)
+                discovered = discovery.discover()
+                filtered = filter_urls(
+                    discovered,
+                    self.cfg.allowed_domains,
+                    self.cfg.discovery.include_patterns,
+                    self.cfg.discovery.exclude_patterns,
+                )
+                self.db.enqueue_urls(self.cfg.site_id, filtered)
+                logger.info(
+                    "Site %s: discovered=%d queued=%d max_pages=%d",
+                    self.cfg.site_id, len(discovered), len(filtered), max_pages,
+                )
+                self._crawl_loop(max_pages, summary)
         except KeyboardInterrupt:
             # Safety net when SIGINT lands outside the handler window
             logger.info("KeyboardInterrupt received, stopping after current page")
@@ -212,6 +219,73 @@ class CrawlRunner:
                 summary.pages_failed += 1
                 continue
 
+            doc = self._localize_images(doc, url, uh)
+            self._store_document(uh, url, doc, result, summary)
+
+        if self._interrupted:
+            summary.stop_reason = "interrupted"
+
+    # ── incremental refresh loop ────────────────────────────────────────────
+
+    def _refresh_loop(self, max_pages: int, summary: RunSummary) -> None:
+        """Re-check already-done documents with conditional GET requests."""
+        site_id = self.cfg.site_id
+        done_docs = self.db.get_done_documents(site_id)
+        logger.info("Site %s: refresh re-checking %d done document(s)", site_id, len(done_docs))
+
+        for row in done_docs:
+            if self._interrupted:
+                summary.stop_reason = "interrupted"
+                return
+            if summary.pages_fetched >= max_pages:
+                summary.stop_reason = "max_pages"
+                return
+
+            url = row["url"]
+            uh = row["url_hash"]
+            domain = urlparse(url).netloc
+
+            if self.robots_gate is not None and not self.robots_gate.can_fetch(url):
+                summary.pages_skipped += 1
+                logger.info("Skipped (robots.txt) during refresh: %s", url)
+                continue
+
+            if self.rate_limiter is not None:
+                self.rate_limiter.wait(domain)
+
+            result = self.fetcher.fetch(
+                url,
+                if_none_match=row.get("etag"),
+                if_modified_since=row.get("last_modified"),
+            )
+
+            # 304 Not Modified -> nothing changed on the server, skip entirely
+            if result.status_code == 304:
+                summary.pages_unchanged += 1
+                logger.info("304 Not Modified, skipped: %s", url)
+                continue
+
+            if self.breaker is not None:
+                try:
+                    self.breaker.record(result.status_code, domain)
+                except Exception:
+                    summary.pages_failed += 1
+                    summary.stop_reason = "circuit_breaker"
+                    return
+
+            summary.pages_fetched += 1
+
+            if not result.ok or not result.is_html or not result.html:
+                summary.pages_failed += 1
+                logger.warning("Refresh fetch failed %s: %s", url, result.error or result.status_code)
+                continue
+
+            doc = self._extract(result.html.decode("utf-8", errors="replace"), url)
+            if doc is None:
+                summary.pages_failed += 1
+                continue
+
+            doc = self._localize_images(doc, url, uh)
             self._store_document(uh, url, doc, result, summary)
 
         if self._interrupted:
@@ -220,6 +294,29 @@ class CrawlRunner:
     def _extract(self, html: str, url: str) -> ExtractedDocument | None:
         assert self.extractor is not None
         return self.extractor.extract(html, url)
+
+    def _localize_images(self, doc: ExtractedDocument, url: str, uh: str) -> ExtractedDocument:
+        """Download body images into a sibling assets/ dir when configured."""
+        if not self.cfg.extractor.download_images:
+            return doc
+        if not hasattr(self.fetcher, "fetch_binary"):
+            logger.warning(
+                "download_images enabled but fetcher has no fetch_binary(); "
+                "keeping original image links"
+            )
+            return doc
+
+        from lorevault.extractor.image_downloader import localize_document
+
+        file_path = self.store.file_path(self.cfg.site_id, url, uh)
+        assets_dir = file_path.parent / "assets"
+        return localize_document(
+            doc,
+            base_url=url,
+            assets_dir=assets_dir,
+            download_fn=self.fetcher.fetch_binary,
+            max_bytes=self.cfg.fetcher.max_bytes,
+        )
 
     def _store_document(
         self,
@@ -236,6 +333,9 @@ class CrawlRunner:
             url_hash=uh,
             doc=doc,
             fetched_at=result.headers.get("date"),
+            existing_hash=existing,
+            etag=result.headers.get("etag"),
+            last_modified=result.headers.get("last-modified"),
         )
         if existing is not None and existing == row["content_hash"]:
             summary.pages_unchanged += 1
