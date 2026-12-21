@@ -198,6 +198,8 @@ def _build_runner(cfg, db: FrontierDB, fetcher) -> "CrawlRunner":
     robots_gate = RobotsGatekeeper(
         policy=merged["robots_policy"],
         user_agent=merged["fetcher"]["user_agent"],
+        use_proxy=merged["use_proxy"],
+        timeout_sec=merged["fetcher"]["timeout_sec"],
     )
     rate_limiter = RateLimiter(
         min_delay_sec=merged["rate_limit"]["min_delay_sec"],

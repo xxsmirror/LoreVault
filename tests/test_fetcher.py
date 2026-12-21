@@ -71,41 +71,46 @@ class TestRobotsPolicy:
     def test_invalid_policy_raises(self):
         with pytest.raises(ValueError, match="policy"):
             RobotsGatekeeper(policy="bogus")
-    def test_get_parser_fetches_with_configured_user_agent(self):
+    def test_get_parser_fetches_robots_via_httpx_with_ua_proxy_trust_env(self):
         # Regression: sites like ourworldindata.org return 403 to urllib's
         # default "Python-urllib" UA, which RobotFileParser.read() turns into
-        # disallow_all=True (blocks every URL). _get_parser must fetch with
-        # our configured UA and parse() the body instead.
-        import urllib.request
-
-        gate = RobotsGatekeeper(policy="strict", user_agent="LoreVault/0.1 test")
+        # disallow_all=True (blocks every URL). _get_parser must fetch via
+        # httpx with our configured UA, trust_env=False and explicit proxy,
+        # then parse() the body instead of RobotFileParser.read().
+        robots_body = b"Sitemap: https://example.com/sitemap.xml\n"
+        transport = httpx.MockTransport(
+            lambda req: httpx.Response(200, content=robots_body,
+                                      headers={"content-type": "text/plain; charset=utf-8"})
+        )
         captured = {}
+        RealClient = httpx.Client  # save before patching to avoid re-entering the mock
 
-        class _Resp:
-            def __init__(self, body):
-                self._body = body
+        class _FakeClient:
+            def __init__(self, **kwargs):
+                captured["kwargs"] = kwargs
+                self._real = RealClient(trust_env=False, transport=transport)
             def __enter__(self):
-                return self
+                return self._real
             def __exit__(self, *a):
-                return False
-            def read(self):
-                return self._body
+                self._real.close()
 
-        def fake_urlopen(req, timeout=None):
-            # urllib.request.Request capitalizes header keys ("User-Agent" -> "User-agent")
-            captured["ua"] = req.headers.get("User-agent") or req.headers.get("User-Agent")
-            return _Resp(b"Sitemap: https://example.com/sitemap.xml\n")
-
-        with patch("lorevault.fetcher.robots.urllib.request.urlopen", side_effect=fake_urlopen):
-            parser, _ = gate._get_parser("https://example.com/page")
-        assert captured["ua"] == "LoreVault/0.1 test"
+        gate = RobotsGatekeeper(
+            policy="strict", user_agent="LoreVault/0.1 test", use_proxy=True
+        )
+        with patch.dict(os.environ, {"LOREVAULT_PROXY_URL": "http://127.0.0.1:7897"}):
+            with patch("lorevault.fetcher.robots.httpx.Client", side_effect=_FakeClient):
+                parser, _ = gate._get_parser("https://example.com/page")
+        # Correct UA, trust_env=False disabled, explicit proxy wired in.
+        assert captured["kwargs"]["headers"]["User-Agent"] == "LoreVault/0.1 test"
+        assert captured["kwargs"]["trust_env"] is False
+        assert captured["kwargs"]["proxy"] == "http://127.0.0.1:7897"
         # A robots.txt with only a Sitemap directive must allow all URLs.
         assert parser.can_fetch("LoreVault/0.1 test", "https://example.com/page") is True
         assert parser.disallow_all is False
-    def test_get_parser_403_treated_as_allow_all(self):
-        # If robots.txt is unreachable (e.g. network error), degrade to allow-all.
+    def test_get_parser_network_error_degrades_to_allow_all(self):
+        # If robots.txt is unreachable, degrade to allow-all (never block the site).
         gate = RobotsGatekeeper(policy="strict", user_agent="LoreVault/0.1 test")
-        with patch("lorevault.fetcher.robots.urllib.request.urlopen", side_effect=OSError("boom")):
+        with patch("lorevault.fetcher.robots.httpx.Client", side_effect=OSError("boom")):
             parser, _ = gate._get_parser("https://example.com/page")
         assert parser.can_fetch("LoreVault/0.1 test", "https://example.com/anything") is True
     def test_crawl_delay_returned(self):

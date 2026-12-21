@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
-import urllib.request
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
+
+import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -22,22 +24,51 @@ IGNORE = "ignore"
 class RobotsGatekeeper:
     """Enforce robots.txt rules with configurable strictness per site."""
 
-    def __init__(self, policy: str = STRICT, user_agent: str = "*") -> None:
+    def __init__(
+        self,
+        policy: str = STRICT,
+        user_agent: str = "*",
+        *,
+        use_proxy: bool = False,
+        timeout_sec: float = 20.0,
+    ) -> None:
         if policy not in (STRICT, WARN, IGNORE):
             raise ValueError(f"policy must be strict/warn/ignore, got {policy!r}")
         self.policy = policy
         self.user_agent = user_agent
+        self.use_proxy = use_proxy
+        self.timeout_sec = timeout_sec
+
+    def _build_client(self) -> httpx.Client:
+        """Build an httpx.Client mirroring HttpxFetcher's guardrails.
+
+        trust_env=False (never read system proxy env vars), our configured
+        user-agent, explicit proxy from .env only when use_proxy=True, and the
+        same timeout. Kept consistent with the body fetcher so robots.txt is
+        fetched the same way articles are.
+        """
+        client_kwargs: dict[str, object] = {
+            "trust_env": False,
+            "timeout": self.timeout_sec,
+            "headers": {"User-Agent": self.user_agent},
+        }
+        if self.use_proxy:
+            proxy_url = os.getenv("LOREVAULT_PROXY_URL")
+            if proxy_url:
+                client_kwargs["proxy"] = proxy_url
+        return httpx.Client(**client_kwargs)
 
     def _get_parser(self, url: str) -> tuple[RobotFileParser, float | None]:
         """Fetch and cache robots.txt for the URL's domain. Returns (parser, crawl_delay).
 
-        We fetch robots.txt ourselves with our configured user-agent instead of
-        calling ``RobotFileParser.read()``: the stdlib reader uses urllib's
-        default ``Python-urllib`` UA, which some sites (e.g. ourworldindata.org)
+        We fetch robots.txt via httpx (trust_env=False, our UA, explicit proxy)
+        and feed the body to ``RobotFileParser.parse()`` instead of calling
+        ``RobotFileParser.read()``: the stdlib reader uses urllib's default
+        ``Python-urllib`` UA, which some sites (e.g. ourworldindata.org)
         answer with HTTP 403. RobotFileParser then interprets 403 as
         ``disallow_all`` and blocks every URL. Fetching with our real UA and
-        calling ``parse()`` avoids that trap and keeps the body-fetch UA
-        consistent with the robots-fetch UA.
+        parsing the body avoids that trap and keeps the robots-fetch UA /
+        proxy / trust_env consistent with the body fetcher.
         """
         parsed = urlparse(url)
         domain = parsed.netloc.lower()
@@ -50,11 +81,9 @@ class RobotsGatekeeper:
         parser = RobotFileParser()
         parser.set_url(robots_url)
         try:
-            req = urllib.request.Request(
-                robots_url, headers={"User-Agent": self.user_agent}
-            )
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                raw = resp.read()
+            with self._build_client() as client:
+                resp = client.get(robots_url)
+                raw = resp.content
             parser.parse(raw.decode("utf-8", errors="replace").splitlines())
         except Exception:
             # If robots.txt is unreadable, treat as allow-all
