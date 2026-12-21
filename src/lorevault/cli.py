@@ -7,7 +7,10 @@ import sys
 from pathlib import Path
 
 from lorevault.config.loader import load_all_sites, load_site_config
+from lorevault.extractor.html_extractor import HtmlExtractor
 from lorevault.frontier.db import FrontierDB
+from lorevault.frontier.url_utils import filter_urls
+from lorevault.runner import build_discovery
 
 
 def cmd_validate(args: argparse.Namespace) -> None:
@@ -93,7 +96,7 @@ def _print_site_status(db: FrontierDB, site_id: str, sites: dict) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="lv",
-        description="LoreVault — Local-first polite web content archiver",
+        description="LoreVault - Local-first polite web content archiver",
     )
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
@@ -132,7 +135,7 @@ def main() -> None:
 
 
 def cmd_run(args: argparse.Namespace) -> None:
-    """Run discovery for a site. --dry-run prints discovered URLs without fetching."""
+    """Run a crawl for a site (Discovery -> Frontier -> Robots -> Fetcher -> Extractor -> Storage)."""
     sites_dir = Path(__file__).resolve().parent.parent.parent / "sites"
     yaml_path = sites_dir / f"{args.site_id}.yaml"
     try:
@@ -149,29 +152,79 @@ def cmd_run(args: argparse.Namespace) -> None:
         print(f"[ERROR] --max-pages must be between 1 and 500, got {max_pages}")
         sys.exit(1)
 
-    # Build discovery
     fetcher = _build_fetcher(cfg)
-    discovery = _build_discovery(cfg, fetcher)
-    urls = discovery.discover()
 
     if args.dry_run:
+        discovery = build_discovery(cfg, fetcher)
+        discovered = discovery.discover()
+        filtered = filter_urls(
+            discovered,
+            cfg.allowed_domains,
+            cfg.discovery.include_patterns,
+            cfg.discovery.exclude_patterns,
+        )
         print(f"[DRY-RUN] Site: {args.site_id}")
-        print(f"[DRY-RUN] Discovered {len(urls)} URLs (max_pages={max_pages})")
-        for url in urls[:20]:
+        print(f"[DRY-RUN] Discovered {len(discovered)} URLs, "
+              f"{len(filtered)} after domain/pattern filters (max_pages={max_pages})")
+        for url in filtered[:20]:
             print(f"  {url}")
-        if len(urls) > 20:
-            print(f"  ... and {len(urls) - 20} more")
+        if len(filtered) > 20:
+            print(f"  ... and {len(filtered) - 20} more")
         return
 
-    # Non-dry-run: enqueue into SQLite (full crawl loop in slice 3)
     db_path = Path(__file__).resolve().parent.parent.parent / "data" / "lorevault.db"
     db = FrontierDB(db_path)
     try:
-        inserted = db.enqueue_urls(args.site_id, urls[:max_pages])
-        print(f"[RUN] Enqueued {inserted} new URLs for '{args.site_id}' (discovered={len(urls)})")
-        print("[INFO] Full crawl loop will be implemented in slice 3.")
+        runner = _build_runner(cfg, db, fetcher)
+        summary = runner.run(max_pages=max_pages)
+        print(f"[RUN] Site '{args.site_id}' run #{summary.run_id} finished: "
+              f"stop_reason={summary.stop_reason} "
+              f"fetched={summary.pages_fetched} saved={summary.pages_saved} "
+              f"unchanged={summary.pages_unchanged} failed={summary.pages_failed}")
     finally:
         db.close()
+
+
+def _build_runner(cfg, db: FrontierDB, fetcher) -> "CrawlRunner":
+    """Assemble the full pipeline (robots gate, rate limiter, breaker, extractor, store)."""
+    from lorevault.fetcher.circuit_breaker import CircuitBreaker
+    from lorevault.fetcher.rate_limit import RateLimiter
+    from lorevault.fetcher.robots import RobotsGatekeeper
+    from lorevault.runner import CrawlRunner
+    from lorevault.storage.markdown_store import MarkdownStore
+
+    merged = cfg.merged_view()
+    output_dir = Path(__file__).resolve().parent.parent.parent / "output"
+    robots_gate = RobotsGatekeeper(
+        policy=merged["robots_policy"],
+        user_agent=merged["fetcher"]["user_agent"],
+    )
+    rate_limiter = RateLimiter(
+        min_delay_sec=merged["rate_limit"]["min_delay_sec"],
+        jitter_sec=merged["rate_limit"]["jitter_sec"],
+    )
+    breaker = CircuitBreaker(
+        error_statuses=set(merged["circuit_breaker"]["error_statuses"]),
+        max_consecutive_errors=merged["circuit_breaker"]["max_consecutive_errors"],
+    )
+    extractor = HtmlExtractor(
+        mode=cfg.extractor.mode,
+        content_selector=cfg.extractor.content_selector,
+        remove_selectors=cfg.extractor.remove_selectors,
+        preserve_embed_links=cfg.extractor.preserve_embed_links,
+    )
+    store = MarkdownStore(output_dir)
+    return CrawlRunner(
+        cfg=cfg,
+        db=db,
+        fetcher=fetcher,
+        output_dir=output_dir,
+        robots_gate=robots_gate,
+        rate_limiter=rate_limiter,
+        breaker=breaker,
+        extractor=extractor,
+        store=store,
+    )
 
 
 def _build_fetcher(cfg):
@@ -186,29 +239,6 @@ def _build_fetcher(cfg):
         use_proxy=merged["use_proxy"],
         headers=merged["fetcher"]["headers"],
     )
-
-
-def _build_discovery(cfg, fetcher):
-    """Build the appropriate discovery strategy from config."""
-    from lorevault.discovery.list_page import ListPageDiscovery
-    from lorevault.discovery.sitemap import SitemapDiscovery
-    from lorevault.discovery.url_list import UrlListDiscovery
-
-    d = cfg.discovery
-    if d.mode == "sitemap":
-        return SitemapDiscovery(entry_urls=d.entry_urls, fetcher=fetcher)
-    elif d.mode == "list_page":
-        return ListPageDiscovery(
-            entry_urls=d.entry_urls,
-            link_selector=d.link_selector or "",
-            next_page_selector=d.next_page_selector,
-            max_discovery_pages=d.max_discovery_pages,
-            fetcher=fetcher,
-        )
-    elif d.mode == "url_list":
-        return UrlListDiscovery(entry_urls=d.entry_urls)
-    else:
-        raise ValueError(f"Unknown discovery mode: {d.mode}")
 
 
 def cmd_sample(args: argparse.Namespace) -> None:

@@ -1,0 +1,28 @@
+site_id: nyfed_lse
+name: "Liberty Street Economics"
+profile: public_knowledge
+base_url: "https://libertystreeteconomics.newyorkfed.org"
+allowed_domains:
+  - "libertystreeteconomics.newyorkfed.org"
+use_proxy: true
+robots_policy: strict
+max_pages_per_run: 10
+
+discovery:
+  mode: sitemap
+  entry_urls:
+    - "https://libertystreeteconomics.newyorkfed.org/sitemap.xml"
+  max_discovery_pages: 5
+  include_patterns:
+    - "^https://libertystreeteconomics\\.newyorkfed\\.org/202[4-6]/.*"
+  exclude_patterns:
+    - "/tag/"
+    - "/author/"
+    - "\\.(pdf|zip|png|jpg|jpeg|gif|mp4)$"
+
+extractor:
+  mode: auto
+  content_selector: null
+  remove_selectors: []
+  download_images: false
+  preserve_embed_links: true
