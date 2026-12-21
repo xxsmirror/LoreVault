@@ -95,3 +95,66 @@ class TestSelectorMode:
         assert doc is not None
         assert "- Manufacturing: +2.1 points" in doc.markdown
         assert "> \"The survey points to a steady expansion" in doc.markdown
+
+
+# R console output (and many code samples) live inside <pre><code> blocks and
+# their lines frequently start with '#'. Without a fenced code block every
+# such line is parsed by Markdown as an ATX heading (large underlined text),
+# destroying the code block and column alignment.
+R_OUTPUT_HTML = """<html><head><title>Nootropics</title></head><body>
+<div id="markdownBody">
+<p>Some analysis:</p>
+<pre class="sourceCode R"><code class="sourceCode r"># Coefficients:
+#             Estimate Std. Error t value Pr(&gt;|t|)
+# (Intercept)   3.0613     0.0591    51.8   &lt;2e-16
+# Lithium      -0.0425     0.0841    -0.5     0.61
+#
+# Residual standard error: 0.3469 on 318 degrees of freedom
+# Multiple R-squared:  0.3251,    Adjusted R-squared:  0.3206
+</code></pre>
+<p>Inline value is <code>3.557e-4</code> minutes a day.</p>
+</div>
+</body></html>"""
+
+
+class TestPreCodeBlocks:
+    def _extract(self) -> str:
+        extractor = HtmlExtractor(
+            mode="selector",
+            content_selector="#markdownBody",
+            remove_selectors=["nav", "footer"],
+        )
+        doc = extractor.extract(R_OUTPUT_HTML, "https://www.gwern.net/nootropics")
+        assert doc is not None
+        return doc.markdown
+
+    def test_pre_code_becomes_fenced_block(self):
+        md = self._extract()
+        assert "```" in md
+        # The R output must live INSIDE a fenced block, not as loose lines.
+        fenced = md.split("```")
+        inside = [fenced[i] for i in range(1, len(fenced), 2)]
+        assert any("# Coefficients:" in b for b in inside)
+        assert any("(Intercept)" in b for b in inside)
+        assert any("# Multiple R-squared:" in b for b in inside)
+
+    def test_hash_lines_not_rendered_as_headings(self):
+        md = self._extract()
+        # Text outside code fences must not contain the '#'-prefixed R lines
+        # (i.e. they must not leak out as bare ATX headings).
+        fenced = md.split("```")
+        outside = "```".join([fenced[0]] + fenced[2::2])
+        assert "# Coefficients:" not in outside
+        assert "# (Intercept)" not in outside
+
+    def test_pre_preserves_newlines_and_column_alignment(self):
+        md = self._extract()
+        # Newlines and the leading spaces that align the coefficient columns
+        # must survive verbatim inside the fence.
+        assert "#             Estimate Std. Error t value" in md
+        assert "# (Intercept)   3.0613     0.0591    51.8" in md
+
+    def test_inline_code_becomes_backticks(self):
+        md = self._extract()
+        assert "`3.557e-4`" in md
+

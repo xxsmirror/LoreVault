@@ -184,6 +184,18 @@ class HtmlExtractor:
         if name in ("h1", "h2", "h3", "h4", "h5", "h6"):
             level = int(name[1])
             return f"\n{'#' * level} {node.get_text(strip=True)}\n\n"
+        if name == "pre":
+            # Preserve code blocks verbatim (newlines + spaces) inside a fenced
+            # block so internal lines starting with '#' are NOT parsed as ATX
+            # headings. <pre> may wrap <code> or contain raw text; get_text()
+            # gathers all descendant text while keeping whitespace intact.
+            code_text = node.get_text()
+            code_text = code_text.rstrip("\n")
+            return f"\n```\n{code_text}\n```\n\n"
+        if name == "code":
+            # Inline code (a <code> not inside <pre>, which is handled above).
+            text = node.get_text()
+            return f"`{text}`" if text else ""
         if name == "p":
             return f"{self._children_markdown(node)}\n\n"
         if name == "a":
