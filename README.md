@@ -1,8 +1,22 @@
 # LoreVault
 
-本地优先（Local-First）、零服务器成本的礼貌网页采集框架。用一份极简 YAML 描述目标站点，
-低频、稳定地把公开文章与知识条目清洗为带 YAML Frontmatter 的本地 Markdown，
-SQLite 负责去重、断点续传与增量更新。
+![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python&logoColor=white)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Tests](https://img.shields.io/badge/tests-130%20passed-brightgreen)
+
+**Local-first, zero-server-cost polite web archiver.** Describe a target site with a minimal YAML file; LoreVault crawls it at low frequency, cleans public articles and knowledge entries into local Markdown with YAML frontmatter, and uses SQLite for deduplication, checkpoint resume, and incremental updates.
+
+---
+
+## English Summary
+
+LoreVault is a **local-first** web content archiving framework designed for researchers, archivists, and data hoarders who want stable, low-frequency snapshots of public web content without running a server. Key properties:
+
+- **Polite by default** — respects `robots.txt`, rate-limits requests, circuit-breaks on errors, and ships with a `public_knowledge` preset (3s delay, strict robots, 3 retries).
+- **Composable profiles** — switch to `commercial_targeted` for sites that allow more aggressive crawling (4s delay, 2 retries, browser UA).
+- **Offline-first testing** — the full regression suite (130 tests) runs with zero network access via `httpx.MockTransport` and local fixtures.
+- **Windows-native** — ships a one-click `scripts/run_site.cmd` launcher that works with `conda run`, no manual environment activation needed.
+- **Atomic writes** — Markdown files are written atomically (`.md.tmp` → rename), so a crash mid-write never leaves a half-written file.
 
 ---
 
@@ -118,7 +132,7 @@ max_pages_per_run: 100
 | 发现 0 条 URL | 手动浏览器访问 `discovery.entry_urls` 里的 Sitemap 路径确认可访问；确认 `include_patterns` 没把目标路径全部排除（先跑 `--dry-run` 看过滤前后数量） |
 | `DependencyWarning: SOCKS support in urllib3 ... PySocks` | 第三方导入噪音（trafilatura 引入 urllib3 的 SOCKS 模块）。测试套件已在 `tests/conftest.py` 过滤；如需在终端消除：`pip install PySocks` |
 | 抓取中断后想续传 | 直接重跑 `lv run <site_id>`：已 done 的页不重抓，pending 页自动继续（`lv status` 可查看队列） |
-| 单页被跳过且 error 为 `empty/noise content` | 页面正文过短（<300 字符或 <20 词）被当作噪音跳过，属预期行为 |
+| 单页被跳过且 error 为 `empty/noise content` | 页面正文过短（<150 字符或 <15 词）被当作噪音跳过，属预期行为 |
 
 ## 测试
 
@@ -137,3 +151,7 @@ tests/          离线测试套件 + fixtures
 scripts/        Windows 一键启动脚本
 docs/           规格说明书与规则
 ```
+
+## License
+
+MIT
