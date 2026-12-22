@@ -87,35 +87,76 @@ class HttpxFetcher(BaseFetcher):
 
         try:
             with self._build_client() as client:
-                resp = client.get(url)
-                content = resp.content
-                if len(content) > self.max_bytes:
+                # Streamed GET: the body is never buffered whole in memory.
+                # Conditional headers (If-None-Match / If-Modified-Since) are
+                # sent per-request so incremental refresh actually reaches the
+                # server (v1.0 bug: they were built but never passed to httpx).
+                with client.stream("GET", url, headers=extra_headers) as resp:
+                    status_code = resp.status_code
+                    final_url = str(resp.url)
+                    resp_headers = dict(resp.headers)
+
+                    # 1) Reject oversize responses before downloading the body.
+                    length_header = resp_headers.get("content-length")
+                    declared = None
+                    if length_header is not None:
+                        try:
+                            declared = int(length_header)
+                        except ValueError:
+                            declared = None
+                    if declared is not None and declared > self.max_bytes:
+                        return FetchResult(
+                            url=url,
+                            status_code=status_code,
+                            final_url=final_url,
+                            headers=resp_headers,
+                            error=(
+                                f"Response Content-Length {declared} exceeds "
+                                f"max_bytes ({declared} > {self.max_bytes})"
+                            ),
+                        )
+
+                    # 2) Only accept allowed media types (HTML by default).
+                    ct = resp_headers.get("content-type", "")
+                    if not any(t in ct for t in accepted):
+                        return FetchResult(
+                            url=url,
+                            status_code=status_code,
+                            final_url=final_url,
+                            headers=resp_headers,
+                            error=f"Rejected content-type: {ct}",
+                        )
+
+                    # 3) Accumulate chunks and abort as soon as the budget is
+                    #    exceeded (chunked responses without Content-Length).
+                    chunks: list[bytes] = []
+                    total = 0
+                    exceeded = False
+                    for chunk in resp.iter_bytes():
+                        total += len(chunk)
+                        if total > self.max_bytes:
+                            exceeded = True
+                            break
+                        chunks.append(chunk)
+                    if exceeded:
+                        return FetchResult(
+                            url=url,
+                            status_code=status_code,
+                            final_url=final_url,
+                            html=b"".join(chunks),
+                            headers=resp_headers,
+                            error=(
+                                f"Response body exceeds max_bytes "
+                                f"({total} > {self.max_bytes})"
+                            ),
+                        )
                     return FetchResult(
                         url=url,
-                        status_code=resp.status_code,
-                        final_url=str(resp.url),
-                        html=content[: self.max_bytes],
-                        headers=dict(resp.headers),
-                        error=f"Response exceeds max_bytes ({len(content)} > {self.max_bytes})",
+                        status_code=status_code,
+                        final_url=final_url,
+                        html=b"".join(chunks),
+                        headers=resp_headers,
                     )
-                ct = resp.headers.get("content-type", "")
-                # Only accept allowed media types (HTML by default, XML when opted in)
-                if not any(t in ct for t in accepted):
-                    return FetchResult(
-                        url=url,
-                        status_code=resp.status_code,
-                        final_url=str(resp.url),
-                        html=content,
-                        headers=dict(resp.headers),
-                        error=f"Rejected content-type: {ct}",
-                    )
-                return FetchResult(
-                    url=url,
-                    status_code=resp.status_code,
-                    final_url=str(resp.url),
-                    html=content,
-                    headers=dict(resp.headers),
-                )
         except httpx.TimeoutException:
             return FetchResult(url=url, status_code=0, error="timeout")
         except httpx.ConnectError as exc:

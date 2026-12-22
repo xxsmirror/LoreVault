@@ -162,6 +162,12 @@ class _FakeClient:
     def __exit__(self, *args: object) -> None:
         self._real.close()
 
+    def get(self, url: str, **kwargs: object) -> httpx.Response:
+        return self._real.get(url, **kwargs)  # type: ignore[arg-type]
+
+    def stream(self, method: str, url: str, **kwargs: object) -> httpx.Response:
+        return self._real.stream(method, url, **kwargs)  # type: ignore[arg-type]
+
 
 def _patch_client(transport: httpx.MockTransport):
     from unittest.mock import patch

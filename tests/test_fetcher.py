@@ -39,6 +39,12 @@ class _FakeClient:
     def __exit__(self, *args: object) -> None:
         self._real.close()
 
+    def get(self, url: str, **kwargs: object) -> httpx.Response:
+        return self._real.get(url, **kwargs)  # type: ignore[arg-type]
+
+    def stream(self, method: str, url: str, **kwargs: object) -> httpx.Response:
+        return self._real.stream(method, url, **kwargs)  # type: ignore[arg-type]
+
 
 class TestRobotsPolicy:
     def setup_method(self):
@@ -213,9 +219,86 @@ class TestHttpxFetcher:
             def __init__(self, **kwargs): pass
             def __enter__(self): return self
             def __exit__(self, *args): pass
-            def get(self, url): raise httpx.TimeoutException("timeout")
+            def stream(self, method, url, **kwargs):
+                raise httpx.TimeoutException("timeout")
         with patch("lorevault.fetcher.httpx_fetcher.httpx.Client", return_value=SlowClient()):
             fetcher = HttpxFetcher()
             result = fetcher.fetch("https://example.com/slow")
         assert result.status_code == 0
         assert "timeout" in (result.error or "")
+
+    def test_conditional_headers_are_sent_to_server(self):
+        # v1.1 regression: If-None-Match / If-Modified-Since must actually be
+        # transmitted with the request (v1.0 built them but never passed them on).
+        captured = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["headers"] = dict(request.headers)
+            return httpx.Response(304, content=b"",
+                                 headers={"content-type": "text/html"})
+
+        transport = httpx.MockTransport(handler)
+        fetcher = HttpxFetcher()
+        with patch("lorevault.fetcher.httpx_fetcher.httpx.Client",
+                   return_value=_FakeClient(transport)):
+            result = fetcher.fetch(
+                "https://example.com/page",
+                if_none_match='"etag-123"',
+                if_modified_since="Wed, 21 Oct 2015 07:28:00 GMT",
+            )
+        assert result.status_code == 304
+        assert captured["headers"].get("if-none-match") == '"etag-123"'
+        assert captured["headers"].get("if-modified-since") == "Wed, 21 Oct 2015 07:28:00 GMT"
+
+    def test_no_conditional_headers_when_not_requested(self):
+        captured = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["headers"] = dict(request.headers)
+            return httpx.Response(200, content=b"<html>ok</html>",
+                                 headers={"content-type": "text/html"})
+
+        transport = httpx.MockTransport(handler)
+        fetcher = HttpxFetcher()
+        with patch("lorevault.fetcher.httpx_fetcher.httpx.Client",
+                   return_value=_FakeClient(transport)):
+            fetcher.fetch("https://example.com/page")
+        assert "if-none-match" not in captured["headers"]
+        assert "if-modified-since" not in captured["headers"]
+
+    def test_content_length_precheck_rejects_before_download(self):
+        # Oversize declared Content-Length must be rejected without reading body
+        transport = _make_mock_transport(
+            [(200, b"<html>big</html>", {"content-type": "text/html",
+                                        "content-length": "20000000"})]
+        )
+        fetcher = HttpxFetcher(max_bytes=10_000_000)
+        with patch("lorevault.fetcher.httpx_fetcher.httpx.Client",
+                   return_value=_FakeClient(transport)):
+            result = fetcher.fetch("https://example.com/big")
+        assert not result.ok
+        assert "exceeds max_bytes" in (result.error or "")
+
+    def test_streaming_chunk_accumulation_enforces_max_bytes(self):
+        # No Content-Length: chunks are accumulated and cut off past the budget.
+        body = b"<html>" + b"x" * 60 + b"</html>"
+        transport = _make_mock_transport(
+            [(200, body, {"content-type": "text/html"})]
+        )
+        fetcher = HttpxFetcher(max_bytes=32)
+        with patch("lorevault.fetcher.httpx_fetcher.httpx.Client",
+                   return_value=_FakeClient(transport)):
+            result = fetcher.fetch("https://example.com/chunked")
+        assert not result.ok
+        assert "exceeds max_bytes" in (result.error or "")
+
+    def test_streaming_fetch_reads_normal_body(self):
+        transport = _make_mock_transport(
+            [(200, b"<html><body>hello</body></html>", {"content-type": "text/html"})]
+        )
+        fetcher = HttpxFetcher()
+        with patch("lorevault.fetcher.httpx_fetcher.httpx.Client",
+                   return_value=_FakeClient(transport)):
+            result = fetcher.fetch("https://example.com/page")
+        assert result.ok
+        assert b"hello" in result.html

@@ -6,11 +6,27 @@
 - 已完成：切片 2 - 礼貌抓取器、Robots 门卫、熔断器与发现层。
 - 已完成：切片 3 - 正文提纯（trafilatura auto + CSS selector 降级）、Markdown 原子落盘与端到端闭环（首站 Liberty Street Economics 已通过真机验收）。
 - 已完成：切片 4 - 增量 --refresh、图片本地化、Playwright 插槽与其余三靶场站（SEP / Gwern / OWID）。
-- **已完成：切片 5 - 极端边界回归套件、Windows 启动脚本与 v1.0.0 封版（已打 tag `v1.0.0`）。项目封版，无后续切片。**
+- 已完成：切片 5 - 极端边界回归套件、Windows 启动脚本与 v1.0.0 封版（已打 tag `v1.0.0`）。
+- **已完成：v1.1.0 收口升级 - 修复抓取器核心缺陷、补齐运维能力（错误追踪 / 可配置路径 / 插件插槽 / 热备 + 批量定时），已打 tag `v1.1.0`。项目封版，无后续切片。**
 
 ## 最近一次检查
-- Git Commit：`test(slice5): add edge-case regression suite, Windows launcher and v1.0 docs`（含核心 Bug 最小化修复，详见下方摘要）
-- Pytest 状态：`pytest -v` 全量通过（111 原有 + 19 新增 = 130 passed），零联网请求，零 Warning（trafilatura 引入的 urllib3 SOCKS 第三方噪音已由 `tests/conftest.py` 过滤）
+- Git Commit：`feat(v1.1): fix fetcher bugs and complete ops, backup, error tracking and plugin hook`
+- Pytest 状态：`pytest -v` 全量通过（150 passed = 130 原有 + 20 新增），零联网请求，零 Warning（PySocks 已列入 `pyproject.toml` 依赖并安装，urllib3 SOCKS 噪音从源头消除；`tests/conftest.py` 过滤保留兜底）。
+
+## v1.1.0 交付摘要
+### 第一部分：核心缺陷修复
+1. `pyproject.toml`：版本升 1.1.0，依赖补齐 `httpx` / `trafilatura` / `beautifulsoup4` / `lxml` / `pysocks`，干净环境 `pip install -e .` 即可运行，无 PySocks 警告。
+2. **条件请求头修复（`fetcher/httpx_fetcher.py`）**：v1.0 中 `If-None-Match` / `If-Modified-Since` 构建了 `extra_headers` 但从未传给 `client.get()`，增量 refresh 的条件头实际未发出。v1.1 改为 `client.stream("GET", url, headers=extra_headers)` 逐请求发送；新增离线回归 `test_conditional_headers_are_sent_to_server` / `test_no_conditional_headers_when_not_requested`。
+3. **流式 max_bytes 拦截（`fetcher/httpx_fetcher.py`）**：`fetch` 全面改用 `client.stream`——先验 `Content-Length` 头（超限在不下载正文的情况下直接拒绝），再分块累加字节数，一旦超预算立刻掐断（覆盖无 Content-Length 的分块响应）；`fetch_binary` 保留 max_bytes 护栏。新增离线回归 `test_content_length_precheck_rejects_before_download` / `test_streaming_chunk_accumulation_enforces_max_bytes` / `test_streaming_fetch_reads_normal_body`。
+
+### 第二部分：终态运维能力
+1. **可配置存储路径（新增 `src/lorevault/paths.py`）**：`.env` 支持 `LOREVAULT_OUTPUT_DIR`（默认 `output`）与 `LOREVAULT_DB_PATH`（默认 `data/lorevault.db`），相对路径相对项目根解析；`cli` 的 status / run / runall / errors / backup 全部接入。`.env.example` 同步更新。
+2. **失败明细追踪（`frontier/db.py` + `runner.py`）**：`crawl_queue` 每行失败 URL 完整记录 `http_status` + `error_msg`（报错类型与摘要）；`site_runs` 新增 `error_detail` 列（v1.0 旧库自动 `ALTER TABLE` 迁移），按次运行落盘 JSON 失败清单（时间 / URL / 状态码 / 原因）。新增 `lv errors [site_id] [--limit 20]` 命令清晰列出最近失败记录。
+3. **失败重跑**：新增 `db.retry_failed(site_id)` 与 `lv run <site_id> --retry-failed`，将 failed 项重置为 pending（清空陈旧错误）后重跑。
+4. **轻量解析插件插槽（`extractor/html_extractor.py` + `config/models.py`）**：`extractor.mode: plugin` + `extractor.plugin: "<模块名>"` 动态加载项目根 `plugins/<模块名>.py`，调用其 `extract(html, url) -> ExtractedDocument`；文件不存在抛 `FileNotFoundError`、签名不符抛 `TypeError`、返回类型不符抛 `TypeError`，报错信息均含修复指引。`plugins/README.md` 说明用法；离线单测覆盖加载成功 / 文件缺失 / 签名错误 / 返回类型错误 / 配置校验五条链路。
+5. **安全备份（新增 `src/lorevault/backup.py`）**：`lv backup [--out backups/]` 使用 SQLite 原生 `sqlite3.Connection.backup()` 热备数据库（WAL 安全，规避直接拷文件损坏），并将备份库 + `output/` 一并打包为带时间戳 `.zip`（内含 `lorevault.db` 与 `output/**`）。
+6. **批量定时（新增 `scripts/run_all.cmd` + `lv runall`）**：`lv runall` 顺序遍历 `sites/*.yaml` 仅抓启用站点（YAML 可 `enabled: false` 临时停用）；`scripts/run_all.cmd` 一行 `conda run -n LoreVault lv runall`，适配 schtasks 每日定时。
+7. `README.md` 补充两小节：Windows 任务计划程序（schtasks 每天跑 run_all.cmd 的一行命令 + 查询/触发/删除管理命令）、从备份 .zip 恢复（解压 → `LOREVAULT_DB_PATH` 指向恢复库 → 移回 output/ 三步）。
 
 ## 切片 5 交付摘要
 1. `tests/test_edge_cases.py`（19 tests，全部离线）：

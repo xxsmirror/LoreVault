@@ -9,9 +9,12 @@
 
 from __future__ import annotations
 
+import importlib.util
+import inspect
 import logging
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 import trafilatura
 from bs4 import BeautifulSoup, NavigableString, Tag
@@ -21,6 +24,11 @@ logger = logging.getLogger(__name__)
 # Tags that embed interactive content (charts, maps, players, ...)
 _EMBED_TAGS = ("iframe", "embed", "object")
 _MAX_AUTHOR_LEN = 200
+
+# Project-root plugins/ directory: extractor.mode = "plugin" + extractor.plugin
+# = "<module name>" dynamically loads plugins/<module name>.py and calls its
+# extract(html, url) -> ExtractedDocument function.
+PLUGINS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "plugins"
 
 
 @dataclass
@@ -41,6 +49,51 @@ def _clean_author(raw: str | None) -> str | None:
     first = re.split(r"[;|]", raw.strip(), maxsplit=1)[0].strip()
     first = first[2:].strip() if first.lower().startswith("by ") else first
     return first[:_MAX_AUTHOR_LEN] or None
+
+
+def load_plugin_extractor(plugin: str):
+    """Dynamically load plugins/<plugin>.py and return its extract() callable.
+
+    Raises clear errors when the module file is missing or the module does not
+    expose a callable ``extract(html: str, url: str) -> ExtractedDocument``.
+    """
+    path = PLUGINS_DIR / f"{plugin}.py"
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Plugin module not found: {path} "
+            f"(set extractor.mode = 'plugin' and extractor.plugin = '{plugin}')"
+        )
+
+    spec = importlib.util.spec_from_file_location(f"lorevault_plugin_{plugin}", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load plugin module: {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    fn = getattr(module, "extract", None)
+    if not callable(fn):
+        raise TypeError(
+            f"Plugin '{plugin}' must define extract(html: str, url: str) "
+            f"-> ExtractedDocument, but no callable 'extract' was found"
+        )
+
+    try:
+        params = [
+            p
+            for p in inspect.signature(fn).parameters.values()
+            if p.kind
+            in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+    except (TypeError, ValueError) as exc:
+        raise TypeError(
+            f"Plugin '{plugin}' extract() signature cannot be inspected: {exc}"
+        ) from exc
+    if len(params) < 2:
+        raise TypeError(
+            f"Plugin '{plugin}' extract() must accept (html, url); "
+            f"got signature ({inspect.signature(fn)})"
+        )
+    return fn
 
 
 def _preserve_embed_links(html: str) -> str:
@@ -65,11 +118,14 @@ class HtmlExtractor:
         content_selector: str | None = None,
         remove_selectors: list[str] | None = None,
         preserve_embed_links: bool = True,
+        plugin: str | None = None,
     ) -> None:
         self.mode = mode
         self.content_selector = content_selector
         self.remove_selectors = list(remove_selectors or [])
         self.preserve_embed_links = preserve_embed_links
+        self.plugin = plugin
+        self._plugin_fn = None
 
     def extract(self, html: str, url: str) -> ExtractedDocument | None:
         """Extract one page. Returns None when no usable content is found."""
@@ -77,7 +133,26 @@ class HtmlExtractor:
             return None
         if self.mode == "selector":
             return self._extract_selector(html, url)
+        if self.mode == "plugin":
+            return self._extract_plugin(html, url)
         return self._extract_auto(html, url)
+
+    # ── plugin mode (custom extractor module) ─────────────────────────────
+
+    def _extract_plugin(self, html: str, url: str) -> ExtractedDocument | None:
+        if not self.plugin:
+            raise ValueError(
+                "extractor.plugin must name a module when extractor.mode is 'plugin'"
+            )
+        if self._plugin_fn is None:
+            self._plugin_fn = load_plugin_extractor(self.plugin)
+        doc = self._plugin_fn(html, url)
+        if not isinstance(doc, ExtractedDocument):
+            raise TypeError(
+                f"Plugin '{self.plugin}' extract() must return ExtractedDocument, "
+                f"got {type(doc).__name__}"
+            )
+        return doc
 
     # ── auto mode (trafilatura) ──────────────────────────────────────────
 

@@ -90,11 +90,22 @@ class ExtractorConfig(BaseModel):
     remove_selectors: list[str] = Field(default_factory=list)
     download_images: bool = False
     preserve_embed_links: bool = True
+    plugin: str | None = None
 
     @model_validator(mode="after")
     def selector_requires_content_selector(self) -> "ExtractorConfig":
         if self.mode == "selector" and not self.content_selector:
             raise ValueError("content_selector required when extractor.mode is 'selector'")
+        return self
+
+    @model_validator(mode="after")
+    def plugin_mode_requires_plugin_name(self) -> "ExtractorConfig":
+        if self.mode == "plugin" and not self.plugin:
+            raise ValueError(
+                "plugin must name a module under plugins/ when extractor.mode is 'plugin'"
+            )
+        if self.plugin and self.mode != "plugin":
+            raise ValueError("extractor.plugin is only valid when extractor.mode is 'plugin'")
         return self
 
 
@@ -107,6 +118,7 @@ class SiteConfig(BaseModel):
     use_proxy: bool = False
     robots_policy: str | None = None
     max_pages_per_run: int = Field(default=50, ge=1, le=500)
+    enabled: bool = True
 
     discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
     rate_limit: RateLimitConfig = Field(default_factory=RateLimitConfig)
@@ -182,5 +194,6 @@ class SiteConfig(BaseModel):
         merged["allowed_domains"] = self.allowed_domains
         merged["use_proxy"] = self.use_proxy
         merged["max_pages_per_run"] = self.max_pages_per_run
+        merged["enabled"] = self.enabled
         return merged
 

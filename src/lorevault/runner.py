@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import signal
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -28,6 +30,10 @@ _META_CHARSET_RE = re.compile(
 # skipped instead of writing a shell Markdown file.
 _MIN_BODY_CHARS = 150
 _MIN_BODY_WORDS = 15
+
+
+def _utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _declared_charset(content_type: str, raw: bytes) -> str:
@@ -69,6 +75,20 @@ class RunSummary:
     pages_failed: int = 0
     pages_skipped: int = 0
     stop_reason: str = "completed"
+    # Per-URL failure log (time, url, status, error) persisted into
+    # site_runs.error_detail so every failed URL leaves a machine-readable trail.
+    failure_log: list[dict] = field(default_factory=list)
+
+    def record_failure(self, url: str, status_code: int, error: str) -> None:
+        self.pages_failed += 1
+        self.failure_log.append(
+            {
+                "time": _utcnow_iso(),
+                "url": url,
+                "status_code": status_code,
+                "error": error,
+            }
+        )
 
 
 def build_discovery(cfg: SiteConfig, fetcher):
@@ -174,6 +194,7 @@ class CrawlRunner:
             pages_unchanged=summary.pages_unchanged,
             pages_failed=summary.pages_failed,
             stop_reason=summary.stop_reason,
+            error_detail=json.dumps(summary.failure_log, ensure_ascii=False) if summary.failure_log else None,
         )
         logger.info(
             "Run #%d finished: stop_reason=%s fetched=%d saved=%d "
@@ -235,23 +256,22 @@ class CrawlRunner:
                 try:
                     self.breaker.record(result.status_code, domain)
                 except Exception:
+                    summary.record_failure(
+                        url, result.status_code, "circuit breaker tripped"
+                    )
                     self.db.update_status(
                         uh, "failed", result.status_code, "circuit breaker tripped"
                     )
-                    summary.pages_failed += 1
                     summary.stop_reason = "circuit_breaker"
                     return
 
             summary.pages_fetched += 1
 
             if not result.ok or not result.is_html or not result.html:
-                self.db.update_status(
-                    uh, "failed", result.status_code, result.error or "not HTML"
-                )
-                summary.pages_failed += 1
-                logger.warning(
-                    "Failed fetch %s: %s", url, result.error or result.status_code
-                )
+                error = result.error or "not HTML"
+                summary.record_failure(url, result.status_code, error)
+                self.db.update_status(uh, "failed", result.status_code, error)
+                logger.warning("Failed fetch %s: %s", url, error)
                 continue
 
             doc = self._extract(_decode_html(result), url)
@@ -313,15 +333,18 @@ class CrawlRunner:
                 try:
                     self.breaker.record(result.status_code, domain)
                 except Exception:
-                    summary.pages_failed += 1
+                    summary.record_failure(
+                        url, result.status_code, "circuit breaker tripped"
+                    )
                     summary.stop_reason = "circuit_breaker"
                     return
 
             summary.pages_fetched += 1
 
             if not result.ok or not result.is_html or not result.html:
-                summary.pages_failed += 1
-                logger.warning("Refresh fetch failed %s: %s", url, result.error or result.status_code)
+                error = result.error or "not HTML"
+                summary.record_failure(url, result.status_code, error)
+                logger.warning("Refresh fetch failed %s: %s", url, error)
                 continue
 
             doc = self._extract(_decode_html(result), url)

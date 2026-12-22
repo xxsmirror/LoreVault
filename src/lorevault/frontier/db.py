@@ -52,9 +52,15 @@ CREATE TABLE IF NOT EXISTS site_runs (
     pages_saved   INTEGER NOT NULL DEFAULT 0,
     pages_unchanged INTEGER NOT NULL DEFAULT 0,
     pages_failed  INTEGER NOT NULL DEFAULT 0,
-    stop_reason   TEXT
+    stop_reason   TEXT,
+    error_detail  TEXT
 );
 """
+
+# Columns added after the initial v1.0 release; applied to pre-existing DBs too.
+_POST_SCHEMA_MIGRATIONS = [
+    "ALTER TABLE site_runs ADD COLUMN error_detail TEXT",
+]
 
 
 def _utcnow_iso() -> str:
@@ -70,6 +76,16 @@ class FrontierDB:
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA_SQL)
+        self._migrate()
+        self.conn.commit()
+
+    def _migrate(self) -> None:
+        """Apply post-schema columns to databases created before v1.1.0."""
+        for sql in _POST_SCHEMA_MIGRATIONS:
+            try:
+                self.conn.execute(sql)
+            except sqlite3.OperationalError:
+                pass  # Column already exists
         self.conn.commit()
 
     def close(self) -> None:
@@ -162,6 +178,52 @@ class FrontierDB:
         ).fetchone()
         return row["cnt"]
 
+    def recent_failures(
+        self,
+        site_id: str | None = None,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        """Return the most recent failed queue rows (newest first).
+
+        Each row carries the failure timestamp, site, URL, HTTP status code
+        and the recorded error reason so `lv errors` can render a clear table.
+        """
+        if site_id:
+            rows = self.conn.execute(
+                """SELECT site_id, url, http_status, error_msg, updated_at
+                   FROM crawl_queue
+                   WHERE site_id = ? AND status = 'failed'
+                   ORDER BY updated_at DESC, rowid DESC
+                   LIMIT ?""",
+                (site_id, limit),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                """SELECT site_id, url, http_status, error_msg, updated_at
+                   FROM crawl_queue
+                   WHERE status = 'failed'
+                   ORDER BY updated_at DESC, rowid DESC
+                   LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def retry_failed(self, site_id: str) -> int:
+        """Reset failed queue rows back to pending so the next run retries them.
+
+        Clears the stale error message and status code. Returns how many rows
+        were requeued.
+        """
+        cur = self.conn.execute(
+            """UPDATE crawl_queue
+               SET status = 'pending', http_status = NULL, error_msg = NULL,
+                   updated_at = ?
+               WHERE site_id = ? AND status = 'failed'""",
+            (_utcnow_iso(), site_id),
+        )
+        self.conn.commit()
+        return cur.rowcount
+
     # ── documents operations ─────────────────────────────────────────────
 
     def upsert_document(self, doc: dict[str, Any]) -> None:
@@ -210,13 +272,16 @@ class FrontierDB:
         pages_unchanged: int = 0,
         pages_failed: int = 0,
         stop_reason: str = "completed",
+        error_detail: str | None = None,
     ) -> None:
         now = _utcnow_iso()
         self.conn.execute(
             """UPDATE site_runs SET finished_at = ?, pages_fetched = ?,
-               pages_saved = ?, pages_unchanged = ?, pages_failed = ?, stop_reason = ?
+               pages_saved = ?, pages_unchanged = ?, pages_failed = ?, stop_reason = ?,
+               error_detail = ?
                WHERE run_id = ?""",
-            (now, pages_fetched, pages_saved, pages_unchanged, pages_failed, stop_reason, run_id),
+            (now, pages_fetched, pages_saved, pages_unchanged, pages_failed,
+             stop_reason, error_detail, run_id),
         )
         self.conn.commit()
 
