@@ -1,10 +1,11 @@
 # LoreVault
 
 ![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python&logoColor=white)
+![Version](https://img.shields.io/badge/version-v1.1.0-gold)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Tests](https://img.shields.io/badge/tests-150%20passed-brightgreen)
 
-**Local-first, zero-server-cost polite web archiver.** Describe a target site with a minimal YAML file; LoreVault crawls it at low frequency, cleans public articles and knowledge entries into local Markdown with YAML frontmatter, and uses SQLite for deduplication, checkpoint resume, and incremental updates.
+**Local-first, zero-server-cost polite web archiver (v1.1.0).** Describe a target site with a minimal YAML file; LoreVault crawls it at low frequency, cleans public articles and knowledge entries into local Markdown with YAML frontmatter, and uses SQLite for deduplication, checkpoint resume, and incremental updates.
 
 ---
 
@@ -14,8 +15,9 @@ LoreVault is a **local-first** web content archiving framework designed for rese
 
 - **Polite by default** — respects `robots.txt`, rate-limits requests, circuit-breaks on errors, and ships with a `public_knowledge` preset (3s delay, strict robots, 3 retries).
 - **Composable profiles** — switch to `commercial_targeted` for sites that allow more aggressive crawling (4s delay, 2 retries, browser UA).
-- **Offline-first testing** — the full regression suite (130 tests) runs with zero network access via `httpx.MockTransport` and local fixtures.
-- **Windows-native** — ships a one-click `scripts/run_site.cmd` launcher that works with `conda run`, no manual environment activation needed.
+- **Ops-ready (v1.1.0)** — full failure tracking (`lv errors`, `lv run --retry-failed`), hot SQLite + output backups (`lv backup`), batch crawling of all enabled sites (`lv runall`), configurable storage paths (`LOREVAULT_OUTPUT_DIR` / `LOREVAULT_DB_PATH`), and a lightweight extractor plugin slot (`extractor.mode: plugin`).
+- **Offline-first testing** — the full regression suite (150 tests) runs with zero network access via `httpx.MockTransport` and local fixtures.
+- **Windows-native** — ships one-click `scripts/run_site.cmd` / `scripts/run_all.cmd` launchers that work with `conda run`, no manual environment activation needed, plus a one-liner `schtasks` setup for daily scheduled crawls.
 - **Atomic writes** — Markdown files are written atomically (`.md.tmp` → rename), so a crash mid-write never leaves a half-written file.
 
 ---
